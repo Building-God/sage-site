@@ -26,7 +26,7 @@ PARTICIPANT_GET = frozenset({"/auth/discord/start", "/auth/discord/callback", "/
 PARTICIPANT_POST = frozenset({"/api/exhibits/annotate", "/api/exhibits/playback"})
 OFFLINE = "<!doctype html><html lang=en><meta name=viewport content='width=device-width,initial-scale=1'><meta http-equiv=refresh content=10><title>Sage board offline</title><body style='background:#0f1117;color:#e8eaf0;font:18px system-ui;padding:3rem'><h1>The board is offline</h1><p>No live Sage session is available. Please check back during a discussion.</p></body></html>"
 
-async def live_state(client):
+async def live_state(client, *, public_status=None):
     try:
         async with client.get(UPSTREAM + "/api/status", timeout=ClientTimeout(total=3)) as r:
             if r.status != 200:
@@ -37,6 +37,11 @@ async def live_state(client):
             if (d.get("session_mode") == "live" and not d.get("replay_running")
                     and d.get("session_id")
                     and (d.get("evidence_route") or {}).get("state") == "current"):
+                if public_status is not None:
+                    token = d.get("remote_intent")
+                    if (isinstance(token, str) and len(token) == 32
+                            and all(c in "0123456789abcdef" for c in token)):
+                        public_status["remote_intent"] = token
                 return str(d["session_id"])
     except (OSError, asyncio.TimeoutError, ValueError, ClientError):
         pass
@@ -114,11 +119,12 @@ async def participant_route(request):
         return response
 
 async def status(request):
-    result = {"live": bool(await live_state(request.app["client"]))}
+    result = {"remote_intent": None}
+    result["live"] = bool(await live_state(request.app["client"], public_status=result))
     if "audio" in request.app:
         audio = request.app["audio"]
         result["audio"] = result["live"] and audio is not None and audio.available
-    return web.json_response(result)
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
 
 async def listen_asset(request):
     return web.FileResponse(ROOT / request.path.lstrip("/"))
