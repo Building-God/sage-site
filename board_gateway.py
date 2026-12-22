@@ -203,9 +203,22 @@ async def socket(request):
         await downstream.prepare(request)
         await downstream.send_json(hello)
         async def consume_viewer():
-            async for _ in downstream:
-                pass  # Viewer input is never forwarded upstream.
-            await upstream.close()
+            resync_message = '{"type":"rings_resync"}'
+            clock = asyncio.get_running_loop().time
+            next_resync_at = 0.0
+            try:
+                async for message in downstream:
+                    if message.type != WSMsgType.TEXT or message.data != resync_message:
+                        continue
+                    now = clock()
+                    if now < next_resync_at:
+                        continue
+                    next_resync_at = now + 1.0
+                    await asyncio.wait_for(upstream.send_str(resync_message), timeout=1.0)
+            except (OSError, asyncio.TimeoutError, ClientError):
+                pass
+            finally:
+                await upstream.close()
         async def watch_session():
             while not downstream.closed:
                 await asyncio.sleep(3)

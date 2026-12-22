@@ -12,7 +12,7 @@ class BoardGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.large_snapshot = None
         self.participant_received = []
         async def state(request):
-            return web.json_response({"session_mode": self.mode,"session_id":"test-room","replay_running":self.mode=="replay"})
+            return web.json_response({"session_mode": self.mode,"session_id":"test-room","replay_running":self.mode=="replay", "evidence_route":{"state":"current"}})
         async def asset(request):
             self.requests.append(str(request.rel_url))
             return web.Response(text="<html><body><div id=ctrl>controls</div></body></html>")
@@ -82,26 +82,31 @@ class BoardGatewayTests(unittest.IsolatedAsyncioTestCase):
         for mode in ["idle","replay"]:
             self.mode=mode
             async with self.client.get(self.server.make_url("/status")) as r:
-                self.assertEqual(await r.json(),{"live":False})
+                self.assertEqual(await r.json(), {"live": False, "remote_intent": None})
             async with self.client.get(self.server.make_url("/")) as r:
                 self.assertEqual(r.status,503)
                 self.assertIn("offline",await r.text())
         await self.origin.close()
         async with self.client.get(self.server.make_url("/status")) as r:
-            self.assertEqual(await r.json(),{"live":False})
+            self.assertEqual(await r.json(), {"live": False, "remote_intent": None})
     async def test_live_html_strips_query_and_hides_controls(self):
         async with self.client.get(self.server.make_url("/?standingDemo=eu-decisive")) as r:
             self.assertEqual(r.status,200)
             self.assertIn("display:none!important",await r.text())
             self.assertEqual(r.headers["Access-Control-Allow-Origin"],gateway.SITE_ORIGIN)
         self.assertEqual(self.requests,["/phoenix"])
-    async def test_websocket_filters_events_and_discards_viewer_commands(self):
+    async def test_websocket_filters_events_and_admits_only_rate_limited_ring_resync(self):
         async with self.client.ws_connect(self.server.make_url("/ws")) as ws:
             await ws.send_json({"type":"note_created","node_id":"should-never-reach-source"})
             messages=[await ws.receive_json(timeout=2) for _ in range(5)]
             self.assertEqual([m["type"] for m in messages],["session_info","history_begin","ledger_event","history_end","exhibit_playback"])
+            resync = '{"type":"rings_resync"}'
+            await ws.send_str(resync)
+            await ws.send_str(resync)
+            await ws.send_json({"type": "rings_resync", "detail": "ignored"})
+            await ws.send_bytes(resync.encode())
             await asyncio.sleep(.05)
-            self.assertEqual(self.inbound,[])
+            self.assertEqual(self.inbound, [resync])
             self.mode="idle"
             ended=await ws.receive(timeout=5)
             self.assertIn(ended.type,[WSMsgType.CLOSE,WSMsgType.CLOSED])
